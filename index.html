@@ -483,7 +483,8 @@
   // Data only (every property except BQQ, Ann 23 Nov): the facts, no suggested price. The team sets the price with "Set price".
   const isInfo = (s) => !!(s.details && s.details.info);
   const limitsOf = (s) => { const L = s.details && s.details.limits; return L && L.min != null && L.max != null ? { min: Number(L.min), max: Number(L.max) } : limitsFor(s); };
-  const rtCell = (d) => d.left != null && d.units ? `${Math.round((1 - d.left / d.units) * 100)}%<div class="help">${d.left} of ${d.units} left</div>` : d.left != null ? `<div class="help">${d.left} left</div>` : DASH;
+  // Serviced apartments: only rooms free for the whole minimum stay (6 nights in a row) count as left (Ann, 23 Nov).
+  const rtCell = (d) => { const lw = d.minNights >= 6 ? `free for ${d.minNights}+ nights` : "left"; return d.left != null && d.units ? `${Math.round((1 - d.left / d.units) * 100)}%<div class="help">${d.left} of ${d.units} ${lw}</div>` : d.left != null ? `<div class="help">${d.left} ${lw}</div>` : DASH; };
   const evList = (d) => (d.events && d.events.length ? d.events : d.event ? [d.event] : []);
   function infoHead(g) {
     const s0 = g[0], d = s0.details || {};
@@ -506,13 +507,14 @@
     if (!d.cat) out.push({ t: "This room has no category yet: compare with the competitors' cheapest rooms above", k: "info" });
     const low = same.reduce((m, c) => (!m || c.same.price < m.same.price ? c : m), null);
     if (low && cur) {
-      const dd = Math.round(cur - low.same.price);
+      const dd = Math.round(cur) - Math.round(low.same.price); // whole S$, the same as the prices shown
       out.push({ t: dd ? `Today's price is ${money(Math.abs(dd))} ${dd > 0 ? "above" : "below"} the cheapest ${d.cat} competitor (${low.name})` : `Today's price is the same as the cheapest ${d.cat} competitor (${low.name})`, k: "cmp" });
     }
     const L = d.limits;
     if (L) {
       out.push({ t: `IA Rate ${money(L.ia)} · Minimum ${money(L.min)} · Maximum ${money(L.max)}`, k: "info" });
-      if (cur) out.push({ t: cur < L.ia ? `Today's price is ${money(L.ia - cur)} below the IA Rate` : cur > L.ia ? `Today's price is ${money(cur - L.ia)} above the IA Rate` : "Today's price is at the IA Rate", k: "info" });
+      const di = Math.round(cur) - Math.round(L.ia);
+      if (cur) out.push({ t: di < 0 ? `Today's price is ${money(-di)} below the IA Rate` : di > 0 ? `Today's price is ${money(di)} above the IA Rate` : "Today's price is at the IA Rate", k: "info" });
     } else out.push({ t: "No IA Rate, Minimum or Maximum in the app for this room yet", k: "info" });
     if (d.minLos) out.push({ t: `Minimum stay in Cloudbeds for this night: ${d.minLos} night${d.minLos > 1 ? "s" : ""}`, k: "info" });
     if (d.picked) out.push({ t: `${d.picked} of this room type booked in the last 2 days`, k: "info" });
