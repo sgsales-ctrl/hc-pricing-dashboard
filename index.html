@@ -528,7 +528,7 @@
     const diff = set ? Math.round(Number(s.final_rate) - Number(s.current_rate ?? 0)) : 0;
     const lim = limitsOf(s);
     const dec = s.status === "pending"
-      ? (lim ? `<button data-a="change" data-id="${s.id}">Set price</button><div class="help">Allowed ${money(lim.min)} to ${money(lim.max)}</div>`
+      ? (lim ? `<button data-a="change" data-id="${s.id}">Set price</button><div class="help">Allowed ${money(lim.min)} to ${money(lim.max)}${belowOk(s) ? `; below ${money(lim.min)} OK for this night after a red check` : ""}</div>`
         : '<div class="help">No Minimum and Maximum in the app for this room yet, so its price can\'t be set here.</div>')
       : decisionCell(s);
     const flag = s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : "";
@@ -641,6 +641,18 @@
       $("dropYes").onclick = () => close("yes"); $("dropNo").onclick = () => close("no"); $("dropAlt").onclick = () => close("alt");
     });
   }
+  // Below the Minimum is allowed 0 to 3 days before arrival when the hotel is under 90% booked (Ann, 23 Nov). Same in the send check.
+  const BELOW_MIN_DAYS = 3, BELOW_MIN_OCC = 0.9;
+  const daysOutOf = (s) => Math.round((Date.parse(s.stay_date + "T00:00:00Z") - Date.parse(sgToday() + "T00:00:00Z")) / 86400e3);
+  const belowOk = (s) => { const o = s.details && s.details.occ; return daysOutOf(s) <= BELOW_MIN_DAYS && o != null && o < BELOW_MIN_OCC; };
+  async function okBelowMin(s, n, min) {
+    const o = s.details.occ, dd = daysOutOf(s), cur = Math.round(Number(s.current_rate ?? 0));
+    return (await confirmDrop("Below the Minimum: please reconfirm",
+      `<p style="margin:4px 0">S$${n} is <b>below this room's Minimum (${money(min)})</b>. It is allowed because the stay is ${dd <= 0 ? "tonight" : dd === 1 ? "tomorrow" : dd + " days away"} and the hotel is only ${Math.round(o * 100)}% booked.</p>` +
+      `<div class="dropline">${esc(s.room_name)}, ${fmtDate(s.stay_date)} (${esc(s.property_code)}): ${money(cur)} → ${money(n)} (${signed(n - cur)})</div>` +
+      `<p class="help">Please check the competitor prices before you go ahead.</p>`,
+      "Yes, set this price below the Minimum")) === "yes";
+  }
   async function okBigDrop(s, price) {
     if (dropOf(s, price) < BIG_DROP) return true;
     const why = s.details && !isInfo(s) ? `<p class="help" style="margin:6px 0 0"><b>How it was set:</b> ${esc(s.details.note || "")}</p>` : "";
@@ -664,15 +676,24 @@
         return await callFn("send", "Sending to Cloudbeds", { ids: [s.id] });
       }
       if (b.dataset.a === "change") {
-        const lim = limitsOf(s), info = isInfo(s);
+        const lim = limitsOf(s), info = isInfo(s), below = belowOk(s);
         if (info && !lim) return alert("This room has no Minimum and Maximum in the app yet, so its price can't be set here.");
-        const v = prompt(`${info ? "Price" : "New price"} for ${s.room_name}, ${fmtDate(s.stay_date)} (${s.property_code}), now ${money(s.current_rate)} (S$)` + (lim ? `\nAllowed: S$${lim.min} to S$${lim.max}` : ""), Math.round(info ? s.current_rate : s.suggested_rate));
+        const v = prompt(`${info ? "Price" : "New price"} for ${s.room_name}, ${fmtDate(s.stay_date)} (${s.property_code}), now ${money(s.current_rate)} (S$)` +
+          (lim ? (below ? `\nAllowed: up to S$${Math.round(lim.max)}. Below the Minimum S$${Math.round(lim.min)} is allowed for this night (0 to 3 days away, hotel under 90% booked) after a red check.` : `\nAllowed: S$${Math.round(lim.min)} to S$${Math.round(lim.max)}`) : ""),
+          Math.round(info ? s.current_rate : s.suggested_rate));
         if (v == null) return;
         const n = Math.round(Number(v));
         if (info && n === Math.round(Number(s.current_rate))) return alert("That is today's price already, so nothing changes.");
-        if (!n || (lim && (n < lim.min || n > lim.max))) return alert("That price is outside this room's Minimum and Maximum.");
-        if (!(await okBigDrop(s, n))) return;
-        await decide(s, "changed", n, dropOf(s, n) >= BIG_DROP ? dropNote(s, n) : null);
+        if (!n || (lim && n > lim.max)) return alert("That price is above this room's Maximum.");
+        let note = dropOf(s, n) >= BIG_DROP ? dropNote(s, n) : null;
+        if (lim && n < lim.min) {
+          // Below the Minimum (Ann, 23 Nov): only 0 to 3 days before arrival with the hotel under 90% booked, after a red check.
+          if (!below) return alert(`That price is below this room's Minimum (S$${Math.round(lim.min)}). Below the Minimum is only allowed 0 to 3 days before arrival when the hotel is under 90% booked.`);
+          if (n < lim.min * 0.5) return alert(`S$${n} is less than half this room's Minimum (S$${Math.round(lim.min)}). Please check the price.`);
+          if (!(await okBelowMin(s, n, lim.min))) return;
+          note = `Below the Minimum S$${Math.round(lim.min)} reconfirmed (red pop-up)` + (note ? `; ${note}` : "");
+        } else if (!(await okBigDrop(s, n))) return;
+        await decide(s, "changed", n, note);
       }
       await loadSugg();
     } catch (err) { say("Could not save: " + err.message, true); }
