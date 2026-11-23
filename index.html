@@ -67,6 +67,8 @@
   table.calc tr.up td { color:#1849a9; }
   table.calc tr.final td { border-bottom:none; background:#ecfdf3; color:var(--good); font-weight:700; }
   #suggTable tr.keep > td { background:#f6f7f9; color:var(--muted); }
+  table.calc.facts td.n { color:var(--muted); }
+  table.calc.facts tr.cmp td { font-weight:600; }
   #suggTable tr.keep table.calc tr.final td { background:#eef0f3; color:#475467; }
   .keepnote { display:inline-block; padding:4px 10px; border-radius:8px; background:#eef0f3; color:#475467; font-weight:600; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
@@ -167,7 +169,7 @@
       <button id="approveAll">Approve all shown</button>
       <button id="sendAll" class="primary" hidden>Send approved shown</button>
       <select id="exportFmt" title="Download the suggestions shown, as Excel or PDF"><option value="" selected>Export…</option><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF</option></select>
-      <span class="help"><span id="sendHelp">Approving saves your decision. Nothing reaches Cloudbeds while sending is off.</span> Sold-out room types are left out.</span>
+      <span class="help"><span id="sendHelp">Approving saves your decision. Nothing reaches Cloudbeds while sending is off.</span> Sold-out room types are left out. Prices are suggested for BQQ only: the other properties show the data, and you set the price with "Set price".</span>
     </div>
     <div class="help" id="suggCount" style="margin:0 0 8px 4px">
     </div>
@@ -231,8 +233,22 @@
     $("who").textContent = user.email; $("logout").hidden = false;
     show("app");
     $("checkModal").hidden = false;
-    await Promise.all([loadStatus(), loadRooms()]);
+    await Promise.all([loadStatus(), loadRooms(), loadProps()]);
     await loadSugg();
+  }
+
+  // ---------- Properties: BQQ gets price suggestions; every other property shows data only (Ann, 23 Nov) ----------
+  let props = [];
+  const SECTORS = ["Quays", "City Hall", "Kampong Glam", "Chinatown"];
+  const propOrder = () => [...props].sort((a, b) => ((SECTORS.indexOf(a.sector) + 1) || 99) - ((SECTORS.indexOf(b.sector) + 1) || 99) || (b.priced ? 1 : 0) - (a.priced ? 1 : 0) || a.code.localeCompare(b.code));
+  async function loadProps() {
+    const { data } = await sb.from("properties").select("*").order("code");
+    if (!data || !data.length) return;
+    props = data;
+    const groups = new Map();
+    for (const p of propOrder()) { const k = p.sector || "Other"; groups.set(k, [...(groups.get(k) || []), p]); }
+    const opts = [...groups].map(([k, list]) => `<optgroup label="${esc(k)}">` + list.map((p) => `<option value="${esc(p.code)}">${esc(p.code)}${p.priced ? " (suggestions)" : ""}</option>`).join("") + "</optgroup>").join("");
+    for (const id of ["fProp", "logProp"]) { const v = $(id).value; $(id).innerHTML = '<option value="">All</option>' + opts; $(id).value = v; }
   }
 
   $("saveCfg").onclick = () => {
@@ -390,30 +406,40 @@
     const p = $("fProp").value, st = $("fStatus").value, days = Number($("fDays").value);
     const last = new Date(Date.parse(sgToday() + "T00:00:00Z") + (days - 1) * 86400e3).toISOString().slice(0, 10);
     let all = [];
-    for (let from = 0; from < 10000; from += 1000) {
-      let q = sb.from("suggestions").select("*").eq("run_date", sgToday()).order("stay_date").order("property_code").order("current_rate").order("id").range(from, from + 999);
+    const statuses = st === "todo" ? (sendMode === "off" ? ["pending"] : ["pending", "approved", "changed"]) : st ? st.split(",") : null;
+    // Only the nights chosen are loaded (all 12 properties make many rows).
+    for (let from = 0; from < 30000; from += 1000) {
+      let q = sb.from("suggestions").select("*").eq("run_date", sgToday()).lte("stay_date", last).order("stay_date").order("property_code").order("current_rate").order("id").range(from, from + 999);
       if (p) q = q.eq("property_code", p);
-      const statuses = st === "todo" ? (sendMode === "off" ? ["pending"] : ["pending", "approved", "changed"]) : st ? st.split(",") : null;
-    if (statuses) q = q.in("status", statuses);
+      if (statuses) q = q.in("status", statuses);
       const { data, error } = await q;
       if (error) return say(error.message, true);
       all = all.concat(data || []);
       if (!data || data.length < 1000) break;
     }
-    shown = all.filter((s) => s.stay_date <= last);
-    const later = all.length - shown.length;
+    let cq = sb.from("suggestions").select("id", { count: "exact", head: true }).eq("run_date", sgToday()).gt("stay_date", last);
+    if (p) cq = cq.eq("property_code", p);
+    if (statuses) cq = cq.in("status", statuses);
+    const { count: laterCount } = await cq;
+    shown = all;
+    const later = laterCount || 0;
     const keeps = shown.filter(isKeep).length;
     if (!$("fKeep").checked) shown = shown.filter((s) => !isKeep(s));
-    const ups = shown.filter((s) => s.suggested_rate > s.current_rate).length, downs = shown.filter((s) => s.suggested_rate < s.current_rate).length;
-    $("suggCount").textContent = `Showing ${shown.length}: ${ups} up, ${downs} down, ${shown.filter((s) => s.flags).length} flagged` +
-      (keeps ? ($("fKeep").checked ? `, ${keeps} with no change (greyed out: nothing to approve, never sent).` : `. ${keeps} rooms with no change hidden.`) : ".") +
+    const ups = shown.filter((s) => !isInfo(s) && s.suggested_rate > s.current_rate).length, downs = shown.filter((s) => !isInfo(s) && s.suggested_rate < s.current_rate).length;
+    const infos = shown.filter(isInfo).length;
+    const parts = [`${ups} up`, `${downs} down`, `${shown.filter((s) => s.flags).length} flagged`];
+    if (keeps && $("fKeep").checked) parts.push(`${keeps} with no change (greyed out: nothing to approve, never sent)`);
+    if (infos) parts.push(`${infos} with data only (no suggestion: you set the price)`);
+    $("suggCount").textContent = `Showing ${shown.length}: ${parts.join(", ")}.` + (keeps && !$("fKeep").checked ? ` ${keeps} rooms with no change hidden.` : "") +
       (later ? ` ${later} more further ahead (choose "All 90 days" to see them).` : "");
     if (!shown.length) { $("suggTable").innerHTML = '<tr><td class="muted">No suggestions here for today yet.</td></tr>'; return; }
     // One block per night and property: the shared facts once at the top, then each room with its price worked out step by step.
     const groups = [];
     for (const s of shown) { const g = groups[groups.length - 1]; if (g && g[0].stay_date === s.stay_date && g[0].property_code === s.property_code) g.push(s); else groups.push([s]); }
     const sub = '<tr class="sub"><th>Our room</th><th>Room type booked</th><th class="num">Now</th><th class="num">Suggested</th><th class="num">Change</th><th>How we got the price</th><th>Decision</th></tr>';
-    $("suggTable").innerHTML = groups.map((g) => groupHead(g) + sub + g.map((s) => {
+    const subInfo = '<tr class="sub"><th>Our room</th><th>Room type booked</th><th class="num">Now</th><th class="num">Your price</th><th class="num">Change</th><th>Facts to decide the price</th><th>Decision</th></tr>';
+    $("suggTable").innerHTML = groups.map((g) => (isInfo(g[0]) ? infoHead(g) + subInfo : groupHead(g) + sub) + g.map((s) => {
+      if (isInfo(s)) return infoRow(s);
       const diff = (s.suggested_rate ?? 0) - (s.current_rate ?? 0);
       const keep = isKeep(s);
       const dec = keep && s.status === "pending"
@@ -454,6 +480,61 @@
   // and one green line with the new price. The slow-date and backup notes are shown as labels above the table, so not repeated in it.
   // A room-night with no price change (Ann, 19 Nov): listed greyed out as "Keep", with its explanation, but nothing to approve or send.
   const isKeep = (s) => !!(s.details && s.details.keep);
+  // Data only (every property except BQQ, Ann 23 Nov): the facts, no suggested price. The team sets the price with "Set price".
+  const isInfo = (s) => !!(s.details && s.details.info);
+  const limitsOf = (s) => { const L = s.details && s.details.limits; return L && L.min != null && L.max != null ? { min: Number(L.min), max: Number(L.max) } : limitsFor(s); };
+  const rtCell = (d) => d.left != null && d.units ? `${Math.round((1 - d.left / d.units) * 100)}%<div class="help">${d.left} of ${d.units} left</div>` : d.left != null ? `<div class="help">${d.left} left</div>` : DASH;
+  const evList = (d) => (d.events && d.events.length ? d.events : d.event ? [d.event] : []);
+  function infoHead(g) {
+    const s0 = g[0], d = s0.details || {};
+    const parts = [`<span class="t">${fmtDate(s0.stay_date)} · ${esc(s0.property_code)}</span>`];
+    if (d.sector) parts.push(`<span class="help">${esc(d.sector)}</span>`);
+    if (d.occ != null) parts.push(`<span><span class="k">Hotel booked</span><b>${Math.round(d.occ * 100)}%</b></span>`);
+    parts.push('<span class="pill">Data only: no suggested price</span>');
+    if (d.minNights >= 6) parts.push(`<span class="pill off">Serviced apartment: ${d.minNights}-night minimum stay</span>`);
+    const evs = evList(d);
+    parts.push(`<span><span class="k">Event${evs.length > 1 ? "s" : ""}</span>${evs.length ? evs.map((x) => `<b>${esc(x)}</b>`).join(' <span class="help">·</span> ') : d.smallEvent ? `None that counts <span class="help">(${esc(d.smallEvent)})</span>` : "None"}</span>`);
+    const off = (d.comps || []).map((c) => `<div><b>${c.price != null ? money(c.price) : c.soldOut ? "Sold out" : "No price"}</b> ${esc(c.name)}${c.role ? ` <span class="help">(${c.role === "Key" ? "key" : "backup"})</span>` : ""}${c.room ? `: ${esc(c.room)}` : ""}${c.channel ? ` <span class="help">· ${esc(c.channel)}</span>` : ""}</div>`).join("");
+    return `<tr class="gh"><td colspan="7"><div class="ghbar">${parts.join("")}</div><div class="ghoff"><span class="k">Competitors' cheapest room</span><div>${off || '<span class="help">No competitor prices loaded for this night.</span>'}${d.minNights >= 6 && off ? '<div class="help">Competitor prices are per night for a 2-night stay.</div>' : ""}</div></div></td></tr>`;
+  }
+  // The facts behind one room's price, for the team to decide (no suggestion).
+  function factRows(s) {
+    const d = s.details || {}, cur = Number(s.current_rate ?? 0), out = [];
+    const same = (d.comps || []).filter((c) => c.same && c.same.price != null);
+    for (const c of same) out.push({ t: `${c.name}'s cheapest ${c.same.cat} room`, h: [c.same.room, c.same.channel].filter(Boolean).join(" · "), p: c.same.price });
+    if (d.cat && !same.length) out.push({ t: `No competitor ${d.cat} room prices for this night`, k: "info" });
+    if (!d.cat) out.push({ t: "This room has no category yet: compare with the competitors' cheapest rooms above", k: "info" });
+    const low = same.reduce((m, c) => (!m || c.same.price < m.same.price ? c : m), null);
+    if (low && cur) {
+      const dd = Math.round(cur - low.same.price);
+      out.push({ t: dd ? `Today's price is ${money(Math.abs(dd))} ${dd > 0 ? "above" : "below"} the cheapest ${d.cat} competitor (${low.name})` : `Today's price is the same as the cheapest ${d.cat} competitor (${low.name})`, k: "cmp" });
+    }
+    const L = d.limits;
+    if (L) {
+      out.push({ t: `IA Rate ${money(L.ia)} · Minimum ${money(L.min)} · Maximum ${money(L.max)}`, k: "info" });
+      if (cur) out.push({ t: cur < L.ia ? `Today's price is ${money(L.ia - cur)} below the IA Rate` : cur > L.ia ? `Today's price is ${money(cur - L.ia)} above the IA Rate` : "Today's price is at the IA Rate", k: "info" });
+    } else out.push({ t: "No IA Rate, Minimum or Maximum in the app for this room yet", k: "info" });
+    if (d.minLos) out.push({ t: `Minimum stay in Cloudbeds for this night: ${d.minLos} night${d.minLos > 1 ? "s" : ""}`, k: "info" });
+    if (d.picked) out.push({ t: `${d.picked} of this room type booked in the last 2 days`, k: "info" });
+    return out;
+  }
+  const factTable = (s) => `<table class="calc facts">${factRows(s).map((r) => `<tr class="${r.k || ""}"><td class="n">${r.k === "info" ? "i" : r.k === "cmp" ? "=" : "•"}</td><td>${esc(r.t)}${r.h ? `<span class="hint">${esc(r.h)}</span>` : ""}</td><td>${r.p != null ? money(r.p) : esc(r.v || "")}</td></tr>`).join("")}</table>`;
+  const factText = (s) => factRows(s).map((r) => r.t + (r.p != null ? `: ${money(r.p)}` : r.v ? `: ${r.v}` : "") + (r.h ? ` (${r.h})` : "")).join("\n");
+  function infoRow(s) {
+    const d = s.details || {};
+    const set = s.status !== "pending" && s.status !== "rejected" && s.final_rate != null;
+    const diff = set ? Math.round(Number(s.final_rate) - Number(s.current_rate ?? 0)) : 0;
+    const lim = limitsOf(s);
+    const dec = s.status === "pending"
+      ? (lim ? `<button data-a="change" data-id="${s.id}">Set price</button><div class="help">Allowed ${money(lim.min)} to ${money(lim.max)}</div>`
+        : '<div class="help">No Minimum and Maximum in the app for this room yet, so its price can\'t be set here.</div>')
+      : decisionCell(s);
+    const flag = s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : "";
+    return `<tr class="inforow"><td class="room">${esc(s.room_name)}${d.cat ? `<div class="help">${esc(d.cat)}</div>` : ""}</td><td>${rtCell(d)}</td>
+      <td class="num">${money(s.current_rate)}</td><td class="num">${set ? `<b>${money(s.final_rate)}</b>` : DASH}</td>
+      <td class="num ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${set ? signed(diff) : DASH}${-diff >= BIG_DROP ? '<div><span class="pill bigdrop">Big drop</span></div>' : ""}</td>
+      <td class="calcw">${factTable(s)}${flag}</td><td>${dec}</td></tr>`;
+  }
   const isLabel = (c) => c.k === "info" && (/^Slow date:/.test(c.t) || /, so we follow /.test(c.t));
   function calcTable(s) {
     const calc = s.details && s.details.calc;
@@ -502,7 +583,12 @@
   // The Why split into columns (Ann, 18 Nov). Suggestions made before 18 Nov have no details: those show the full Why only.
   const DASH = '<span class="muted">—</span>';
   function cols(s) {
-    const d = s.details || {}, c = d.comp || null;
+    const d = s.details || {};
+    // Data only: the cheapest competitor room in the same category, else the cheapest competitor room of any type.
+    const sameC = (d.comps || []).filter((x) => x.same && x.same.price != null).sort((a, b) => a.same.price - b.same.price)[0];
+    const anyC = (d.comps || []).filter((x) => x.price != null).sort((a, b) => a.price - b.price)[0];
+    const c = d.comp || (sameC ? { name: sameC.name, room: sameC.same.room, cat: sameC.same.cat, price: sameC.same.price, channel: sameC.same.channel }
+      : anyC ? { name: anyC.name, room: anyC.room, cat: null, price: anyC.price, channel: anyC.channel } : null);
     const pct = (x) => Math.round(x * 100) + "%";
     return {
       occ: d.occ != null ? pct(d.occ) : "",
@@ -529,7 +615,7 @@
 
   function limitsFor(s) {
     const r = rooms.find((x) => x.cloudbeds_room_type_id === s.cloudbeds_room_type_id);
-    return r ? { min: Number(r.minimum), max: Number(r.maximum) } : null;
+    return r && r.minimum != null && r.maximum != null ? { min: Number(r.minimum), max: Number(r.maximum) } : null;
   }
   async function decide(s, status, finalRate, note) {
     const row = { status, final_rate: finalRate, decided_by: user.id, decided_by_email: user.email, decided_at: new Date().toISOString() };
@@ -555,7 +641,7 @@
   }
   async function okBigDrop(s, price) {
     if (dropOf(s, price) < BIG_DROP) return true;
-    const why = s.details ? `<p class="help" style="margin:6px 0 0"><b>How it was set:</b> ${esc(s.details.note || "")}</p>` : "";
+    const why = s.details && !isInfo(s) ? `<p class="help" style="margin:6px 0 0"><b>How it was set:</b> ${esc(s.details.note || "")}</p>` : "";
     return (await confirmDrop("Big price drop: please reconfirm",
       `<p style="margin:4px 0">This lowers the price by S$${BIG_DROP} or more. Please check the reason before you approve.</p>` + dropLine(s, price) + why +
       `<details style="margin-top:6px"><summary class="help">Full explanation</summary><p class="help">${esc(s.reason || "")}</p></details>`,
@@ -576,10 +662,12 @@
         return await callFn("send", "Sending to Cloudbeds", { ids: [s.id] });
       }
       if (b.dataset.a === "change") {
-        const lim = limitsFor(s);
-        const v = prompt(`New price for ${s.room_name}, ${fmtDate(s.stay_date)} (S$)` + (lim ? `\nAllowed: S$${lim.min} to S$${lim.max}` : ""), Math.round(s.suggested_rate));
+        const lim = limitsOf(s), info = isInfo(s);
+        if (info && !lim) return alert("This room has no Minimum and Maximum in the app yet, so its price can't be set here.");
+        const v = prompt(`${info ? "Price" : "New price"} for ${s.room_name}, ${fmtDate(s.stay_date)} (${s.property_code}), now ${money(s.current_rate)} (S$)` + (lim ? `\nAllowed: S$${lim.min} to S$${lim.max}` : ""), Math.round(info ? s.current_rate : s.suggested_rate));
         if (v == null) return;
         const n = Math.round(Number(v));
+        if (info && n === Math.round(Number(s.current_rate))) return alert("That is today's price already, so nothing changes.");
         if (!n || (lim && (n < lim.min || n > lim.max))) return alert("That price is outside this room's Minimum and Maximum.");
         if (!(await okBigDrop(s, n))) return;
         await decide(s, "changed", n, dropOf(s, n) >= BIG_DROP ? dropNote(s, n) : null);
@@ -588,7 +676,7 @@
     } catch (err) { say("Could not save: " + err.message, true); }
   };
   $("approveAll").onclick = async () => {
-    const todo = shown.filter((s) => s.status === "pending" && !isKeep(s)); // rooms with no change have nothing to approve
+    const todo = shown.filter((s) => s.status === "pending" && !isKeep(s) && !isInfo(s)); // no change, or data only: nothing to approve
     if (!todo.length) return;
     if (!confirm(`Approve all ${todo.length} suggestions shown?`)) return;
     let list = todo;
@@ -632,11 +720,11 @@
   function exportRows() {
     return shown.map((s) => ({
       night: s.stay_date, prop: s.property_code, room: s.room_name,
-      now: s.current_rate == null ? null : Number(s.current_rate), sug: s.suggested_rate == null ? null : Number(s.suggested_rate),
-      diff: Number(s.suggested_rate ?? 0) - Number(s.current_rate ?? 0),
-      status: s.status === "failed" ? "not sent" : isKeep(s) && s.status === "pending" ? "no change (keep)" : s.status,
+      now: s.current_rate == null ? null : Number(s.current_rate), sug: s.suggested_rate == null || isInfo(s) ? null : Number(s.suggested_rate),
+      diff: isInfo(s) ? (s.final_rate != null && s.status !== "rejected" ? Number(s.final_rate) - Number(s.current_rate ?? 0) : null) : Number(s.suggested_rate ?? 0) - Number(s.current_rate ?? 0),
+      status: s.status === "failed" ? "not sent" : isKeep(s) && s.status === "pending" ? "no change (keep)" : isInfo(s) && s.status === "pending" ? "data only (no suggestion)" : s.status,
       final: s.final_rate != null && s.status !== "rejected" ? Number(s.final_rate) : null,
-      why: s.reason || "", flags: s.flags || "", by: s.decided_by_email || "", at: s.decided_at ? fmtTime(s.decided_at) : "", c: cols(s), calc: calcText(s),
+      why: s.reason || "", flags: s.flags || "", by: s.decided_by_email || "", at: s.decided_at ? fmtTime(s.decided_at) : "", c: cols(s), calc: isInfo(s) ? factText(s) : calcText(s),
       send: s.send_message ? s.send_message + (s.sent_at ? " " + fmtTime(s.sent_at) : "") : "",
     }));
   }
@@ -773,7 +861,7 @@
       [r.c.occ ? "Hotel " + r.c.occ : "", r.c.rtBooked ? "Room type " + r.c.rtBooked : "", r.c.left].filter(Boolean).join("\n"),
       [r.c.comp + (r.c.backup ? " (backup)" : ""), [r.c.channel, r.c.chNote].filter(Boolean).join(", "), [r.c.theirRoom, r.c.cat ? "(" + r.c.cat + ")" : ""].filter(Boolean).join(" "), r.c.theirPrice != null ? money(r.c.theirPrice) : ""].filter(Boolean).join("\n"),
       r.c.event || (r.c.small ? "Not counted: " + r.c.small : ""),
-      money(r.now), money(r.sug), signed(r.diff),
+      money(r.now), r.sug == null ? "—" : money(r.sug), r.diff == null ? "—" : signed(r.diff),
       [r.status + (r.final != null ? " " + money(r.final) : ""), r.by, r.at, r.send].filter(Boolean).join("\n"),
       ((r.calc || r.c.note) ? (r.calc || r.c.note) + "\n\n" : "") + r.why + (r.flags ? "\nFLAG: " + r.flags : ""),
     ].map(pdfText));
@@ -847,14 +935,15 @@
     $("roomTable").innerHTML = '<tr><th>Property</th><th>Room (Rate Rules)</th><th>Name in Cloudbeds</th><th>Matched</th><th class="num">Rooms</th><th>Group</th><th class="num">IA Rate</th><th class="num">Minimum</th><th class="num">Maximum</th></tr>' +
       rooms.map((r) => `<tr><td>${esc(r.property_code)}</td><td>${esc(r.room_name)}${r.is_base ? ' <span class="pill">base</span>' : ""}</td><td>${esc(r.cloudbeds_name)}</td>
         <td>${r.cloudbeds_room_type_id ? '<span class="ok">Yes</span>' : '<span class="no">Not yet</span>'}</td><td class="num">${r.units ?? ""}</td><td>${esc(r.category)}</td>
-        <td class="num">${money(r.ia_rate)}</td><td class="num">${money(r.minimum)}</td><td class="num">${money(r.maximum)}</td></tr>`).join("");
+        <td class="num">${r.ia_rate != null ? money(r.ia_rate) : '<span class="no">Not set</span>'}</td><td class="num">${money(r.minimum)}</td><td class="num">${money(r.maximum)}</td></tr>`).join("");
     const end = new Date(Date.parse(sgToday() + "T00:00:00Z") + 30 * 86400e3).toISOString().slice(0, 10);
     const { data: occ } = await sb.from("occupancy").select("*").gte("stay_date", sgToday()).lt("stay_date", end).order("stay_date");
     const dates = [...new Set((occ || []).map((o) => o.stay_date))];
     const cell = (d, p) => { const o = (occ || []).find((x) => x.stay_date === d && x.property_code === p); return o ? `${pct(o.occupancy)} <span class="help">(${o.rooms_total - o.rooms_available}/${o.rooms_total})</span>` : ""; };
-    $("occTable").innerHTML = '<tr><th>Night</th><th>BQQ</th><th>KG</th><th>CN</th></tr>' +
-      (dates.length ? dates.map((d) => `<tr><td>${fmtDate(d)}</td><td>${cell(d, "BQQ")}</td><td>${cell(d, "KG")}</td><td>${cell(d, "CN")}</td></tr>`).join("")
-                    : '<tr><td colspan="4" class="muted">No data yet. Click "Refresh Cloudbeds data".</td></tr>');
+    const codes = props.length ? propOrder().map((p) => p.code) : ["BQQ", "KG", "CN"];
+    $("occTable").innerHTML = `<tr><th>Night</th>${codes.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` +
+      (dates.length ? dates.map((d) => `<tr><td>${fmtDate(d)}</td>${codes.map((c) => `<td>${cell(d, c)}</td>`).join("")}</tr>`).join("")
+                    : `<tr><td colspan="${codes.length + 1}" class="muted">No data yet. Click "Refresh Cloudbeds data".</td></tr>`);
   }
 
   // ---------- Log: price changes (a record of each decision with its explanation), or app updates ----------
@@ -895,7 +984,7 @@
         <td class="num">${money(s.current_rate)}</td><td class="num"><b>${r.price != null ? money(r.price) : DASH}</b></td>
         <td class="num ${r.diff > 0 ? "up" : r.diff < 0 ? "down" : ""}">${r.price != null ? signed(r.diff) : DASH}${r.diff <= -BIG_DROP ? '<div><span class="pill bigdrop">Big drop</span></div>' : ""}</td>
         <td>${esc(r.decision)}</td><td class="w">${esc(r.cb)}</td>
-        <td class="record">${s.details && s.details.calc ? factChips(s) + calcTable(s) + fullWhy(s) : (r.note ? `<b>${esc(r.note)}</b>` : "") + (r.facts ? `<div class="rec-facts">${esc(r.facts)}</div>` : "") + `<div class="rec-why">${esc(s.reason || "")}</div>`}${s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : ""}${s.decision_note ? `<div class="reconf">${esc(s.decision_note)}</div>` : ""}</td></tr>`;
+        <td class="record">${isInfo(s) ? factTable(s) : s.details && s.details.calc ? factChips(s) + calcTable(s) + fullWhy(s) : (r.note ? `<b>${esc(r.note)}</b>` : "") + (r.facts ? `<div class="rec-facts">${esc(r.facts)}</div>` : "") + `<div class="rec-why">${esc(s.reason || "")}</div>`}${s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : ""}${s.decision_note ? `<div class="reconf">${esc(s.decision_note)}</div>` : ""}</td></tr>`;
     }).join("");
   }
   // One price decision as a record: who, when, what changed, and the facts behind it.
@@ -903,7 +992,8 @@
     const price = s.status === "rejected" ? null : Number(s.final_rate ?? s.suggested_rate);
     const c = cols(s);
     const changed = s.status === "changed" || (price != null && s.final_rate != null && Number(s.final_rate) !== Number(s.suggested_rate));
-    const decision = s.status === "rejected" ? `Rejected (suggested ${money(s.suggested_rate)})` : changed ? `Changed (suggested ${money(s.suggested_rate)})` : "Approved";
+    const decision = isInfo(s) ? (s.status === "rejected" ? "Rejected" : "Price set by the team (data only, no suggestion)")
+      : s.status === "rejected" ? `Rejected (suggested ${money(s.suggested_rate)})` : changed ? `Changed (suggested ${money(s.suggested_rate)})` : "Approved";
     const cb = s.status === "sent" ? "Sent " + fmtTime(s.sent_at) : s.status === "failed" ? "Could not send: " + (s.send_message || "") : s.status === "rejected" ? "Not sent (rejected)" : "Not sent yet";
     const facts = [c.occ ? `Hotel ${c.occ} booked` : "", c.rtBooked ? `Room type ${c.rtBooked} (${c.left})` : "",
       c.comp ? `Competitor: ${c.comp}${c.backup ? " (backup)" : ""}${c.channel ? ", " + c.channel : ""}${c.chNote ? " (" + c.chNote + ")" : ""}${c.theirRoom ? ", " + c.theirRoom : ""}${c.cat ? " (" + c.cat + ")" : ""}${c.theirPrice != null ? " " + money(c.theirPrice) : ""}` : "",
@@ -918,7 +1008,7 @@
     const rows = logRows.map((s) => {
       const r = recOf(s), c = cols(s);
       return [r.when, r.by, s.stay_date, s.property_code, s.room_name, s.current_rate == null ? null : Number(s.current_rate), r.price, r.price == null ? null : r.diff, r.decision, s.decision_note || "", r.cb,
-        calcText(s) || r.note, c.occ, c.rtBooked ? c.rtBooked + " (" + c.left + ")" : c.left, c.comp + (c.backup ? " (backup)" : ""), [c.channel, c.chNote].filter(Boolean).join(", "),
+        (isInfo(s) ? factText(s) : calcText(s)) || r.note, c.occ, c.rtBooked ? c.rtBooked + " (" + c.left + ")" : c.left, c.comp + (c.backup ? " (backup)" : ""), [c.channel, c.chNote].filter(Boolean).join(", "),
         [c.theirRoom, c.cat ? "(" + c.cat + ")" : ""].filter(Boolean).join(" "), c.theirPrice, c.event || (c.small ? "Not counted: " + c.small : ""), s.reason || "", s.flags || ""];
     });
     download(makeXlsx({
