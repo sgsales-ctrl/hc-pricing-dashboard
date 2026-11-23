@@ -933,7 +933,7 @@
   async function loadData() {
     await loadRooms();
     $("roomTable").innerHTML = '<tr><th>Property</th><th>Room (Rate Rules)</th><th>Name in Cloudbeds</th><th>Matched</th><th class="num">Rooms</th><th>Group</th><th class="num">IA Rate</th><th class="num">Minimum</th><th class="num">Maximum</th></tr>' +
-      rooms.map((r) => `<tr><td>${esc(r.property_code)}</td><td>${esc(r.room_name)}${r.is_base ? ' <span class="pill">base</span>' : ""}</td><td>${esc(r.cloudbeds_name)}</td>
+      rooms.filter((r) => !r.hidden).map((r) => `<tr><td>${esc(r.property_code)}</td><td>${esc(r.room_name)}${r.is_base ? ' <span class="pill">base</span>' : ""}</td><td>${esc(r.cloudbeds_name)}</td>
         <td>${r.cloudbeds_room_type_id ? '<span class="ok">Yes</span>' : '<span class="no">Not yet</span>'}</td><td class="num">${r.units ?? ""}</td><td>${esc(r.category)}</td>
         <td class="num">${r.ia_rate != null ? money(r.ia_rate) : '<span class="no">Not set</span>'}</td><td class="num">${money(r.minimum)}</td><td class="num">${money(r.maximum)}</td></tr>`).join("");
     const end = new Date(Date.parse(sgToday() + "T00:00:00Z") + 30 * 86400e3).toISOString().slice(0, 10);
