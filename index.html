@@ -69,6 +69,9 @@
   #suggTable tr.keep > td { background:#f6f7f9; color:var(--muted); }
   table.calc.facts td.n { color:var(--muted); }
   table.calc.facts tr.cmp td { font-weight:600; }
+  /* Our price above the cheapest competitor in the same category (Ann, 23 Nov): both prices in red */
+  .over, table.calc td.over, table.calc.facts tr.cmp.over td { color:var(--bad) !important; font-weight:700; }
+  .overnote { color:var(--bad); font-size:11px; font-weight:600; white-space:nowrap; }
   #suggTable tr.keep table.calc tr.final td { background:#eef0f3; color:#475467; }
   .keepnote { display:inline-block; padding:4px 10px; border-radius:8px; background:#eef0f3; color:#475467; font-weight:600; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
@@ -452,7 +455,7 @@
       const flag = s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : "";
       const how = (calcTable(s) || (s.details ? `<div>${esc(d.note || "")}</div>` : `<div class="help">${esc(s.reason || "")}</div>`)) + (s.details ? fullWhy(s) : "");
       return `<tr${keep ? ' class="keep"' : ""}><td class="room">${esc(s.room_name)}</td><td>${rt}</td>
-        <td class="num">${money(s.current_rate)}</td><td class="num">${keep ? "Keep " + money(s.current_rate) : `<b>${money(s.suggested_rate)}</b>`}</td>
+        ${nowCell(s)}<td class="num">${keep ? "Keep " + money(s.current_rate) : `<b>${money(s.suggested_rate)}</b>`}</td>
         <td class="num ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${keep ? "No change" : (diff > 0 ? "+" : "") + (diff ? money(diff).replace("S$-", "-S$") : "0")}${-diff >= BIG_DROP ? '<div><span class="pill bigdrop">Big drop</span></div>' : ""}</td>
         <td class="calcw">${how}${flag}</td><td>${dec}</td></tr>`;
     }).join("")).join("");
@@ -482,6 +485,16 @@
   const isKeep = (s) => !!(s.details && s.details.keep);
   // Data only (every property except BQQ, Ann 23 Nov): the facts, no suggested price. The team sets the price with "Set price".
   const isInfo = (s) => !!(s.details && s.details.info);
+  // The cheapest competitor price in the same category: data only = the cheapest of the competitors listed; BQQ = the competitor we follow.
+  const lowComp = (s) => {
+    const d = s.details || {};
+    if (d.info) { const c = (d.comps || []).filter((x) => x.same && x.same.price != null).sort((a, b) => a.same.price - b.same.price)[0]; return c ? { name: c.name, price: Number(c.same.price) } : null; }
+    // BQQ: only when the competitor price is for the same category as our room (a Suite is not compared with their Premium room).
+    const r = rooms.find((x) => x.cloudbeds_room_type_id === s.cloudbeds_room_type_id);
+    return d.comp && d.comp.price != null && r && r.category && d.comp.cat === r.category ? { name: d.comp.name, price: Number(d.comp.price) } : null;
+  };
+  const isOver = (s) => { const l = lowComp(s); return !!l && s.current_rate != null && Math.round(Number(s.current_rate)) > Math.round(l.price); };
+  const nowCell = (s) => isOver(s) ? `<td class="num over">${money(s.current_rate)}<div class="overnote">above competitor</div></td>` : `<td class="num">${money(s.current_rate)}</td>`;
   const limitsOf = (s) => { const L = s.details && s.details.limits; return L && L.min != null && L.max != null ? { min: Number(L.min), max: Number(L.max) } : limitsFor(s); };
   // Serviced apartments: only rooms free for the whole minimum stay (6 nights in a row) count as left (Ann, 23 Nov).
   const rtCell = (d) => { const lw = d.minNights >= 6 ? `free for ${d.minNights}+ nights` : "left"; return d.left != null && d.units ? `${Math.round((1 - d.left / d.units) * 100)}%<div class="help">${d.left} of ${d.units} ${lw}</div>` : d.left != null ? `<div class="help">${d.left} ${lw}</div>` : DASH; };
@@ -520,7 +533,13 @@
     if (d.picked) out.push({ t: `${d.picked} of this room type booked in the last 2 days`, k: "info" });
     return out;
   }
-  const factTable = (s) => `<table class="calc facts">${factRows(s).map((r) => `<tr class="${r.k || ""}"><td class="n">${r.k === "info" ? "i" : r.k === "cmp" ? "=" : "•"}</td><td>${esc(r.t)}${r.h ? `<span class="hint">${esc(r.h)}</span>` : ""}</td><td>${r.p != null ? money(r.p) : esc(r.v || "")}</td></tr>`).join("")}</table>`;
+  const factTable = (s) => {
+    const over = isOver(s), low = lowComp(s);
+    return `<table class="calc facts">${factRows(s).map((r) => {
+      const red = over && ((r.k === "cmp") || (r.p != null && !r.k && low && Math.round(r.p) === Math.round(low.price) && r.t.startsWith(low.name)));
+      return `<tr class="${r.k || ""}${over && r.k === "cmp" ? " over" : ""}"><td class="n">${r.k === "info" ? "i" : r.k === "cmp" ? "=" : "•"}</td><td>${esc(r.t)}${r.h ? `<span class="hint">${esc(r.h)}</span>` : ""}</td><td${red && r.k !== "cmp" ? ' class="over"' : ""}>${r.p != null ? money(r.p) : esc(r.v || "")}</td></tr>`;
+    }).join("")}</table>`;
+  };
   const factText = (s) => factRows(s).map((r) => r.t + (r.p != null ? `: ${money(r.p)}` : r.v ? `: ${r.v}` : "") + (r.h ? ` (${r.h})` : "")).join("\n");
   function infoRow(s) {
     const d = s.details || {};
@@ -533,7 +552,7 @@
       : decisionCell(s);
     const flag = s.flags ? `<div class="flag">⚑ ${esc(s.flags)}</div>` : "";
     return `<tr class="inforow"><td class="room">${esc(s.room_name)}${d.cat ? `<div class="help">${esc(d.cat)}</div>` : ""}</td><td>${rtCell(d)}</td>
-      <td class="num">${money(s.current_rate)}</td><td class="num">${set ? `<b>${money(s.final_rate)}</b>` : DASH}</td>
+      ${nowCell(s)}<td class="num">${set ? `<b>${money(s.final_rate)}</b>` : DASH}</td>
       <td class="num ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${set ? signed(diff) : DASH}${-diff >= BIG_DROP ? '<div><span class="pill bigdrop">Big drop</span></div>' : ""}</td>
       <td class="calcw">${factTable(s)}${flag}</td><td>${dec}</td></tr>`;
   }
@@ -541,13 +560,14 @@
   function calcTable(s) {
     const calc = s.details && s.details.calc;
     if (!calc || !calc.length) return "";
+    const overComp = isOver(s) ? lowComp(s) : null; // our price is above this competitor price: show it in red
     let n = 0, h = "";
     for (const c of calc) {
       if (isLabel(c) || c.t === "Suggested price") continue;
       const hint = c.h ? `<span class="hint">${esc(c.h)}</span>` : "";
       if (c.k === "ok") h += `<tr class="ok"><td class="n">✓</td><td>${esc(c.t)}${hint}</td><td>OK</td></tr>`;
       else if (c.p == null) h += `<tr class="info"><td class="n">i</td><td>${esc(c.t)}${hint}</td><td></td></tr>`;
-      else h += `<tr class="${c.k === "cap" || c.k === "up" ? c.k : ""}"><td class="n">${++n}</td><td>${esc(c.t)}${hint}</td><td>${money(c.p)}</td></tr>`;
+      else h += `<tr class="${c.k === "cap" || c.k === "up" ? c.k : ""}"><td class="n">${++n}</td><td>${esc(c.t)}${hint}</td><td${overComp && c.t.startsWith(overComp.name) && Math.round(c.p) === Math.round(overComp.price) ? ' class="over"' : ""}>${money(c.p)}</td></tr>`;
     }
     const last = [...calc].reverse().find((c) => c.p != null);
     const sug = s.suggested_rate != null ? Number(s.suggested_rate) : null;
