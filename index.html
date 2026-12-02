@@ -172,7 +172,7 @@
       <button id="approveAll">Approve all shown</button>
       <button id="sendAll" class="primary" hidden>Send approved shown</button>
       <select id="exportFmt" title="Download the suggestions shown, as Excel or PDF"><option value="" selected>Export…</option><option value="xlsx">Excel (.xlsx)</option><option value="pdf">PDF</option></select>
-      <span class="help"><span id="sendHelp">Approving saves your decision. Nothing reaches Cloudbeds while sending is off.</span> Sold-out room types are left out. Prices are suggested for BQQ only: the other properties show the data, and you set the price with "Set price".</span>
+      <span class="help"><span id="sendHelp">Approving saves your decision. Nothing reaches Cloudbeds while sending is off.</span> Sold-out room types are left out. Prices are suggested for BQQ only: the other properties show the data, and you set the price with "Set price". CN is priced in Kimi's dashboard.</span>
     </div>
     <div class="help" id="suggCount" style="margin:0 0 8px 4px">
     </div>
@@ -242,6 +242,8 @@
 
   // ---------- Properties: BQQ gets price suggestions; every other property shows data only (Ann, 23 Nov) ----------
   let props = [];
+  // Kimi's dashboard prices CN from 2 Dec (Ann). The team prices KG and the other properties here with "Set price".
+  const KIMI_PROPS = ["CN"];
   const SECTORS = ["Quays", "City Hall", "Kampong Glam", "Chinatown"];
   const propOrder = () => [...props].sort((a, b) => ((SECTORS.indexOf(a.sector) + 1) || 99) - ((SECTORS.indexOf(b.sector) + 1) || 99) || (b.priced ? 1 : 0) - (a.priced ? 1 : 0) || a.code.localeCompare(b.code));
   async function loadProps() {
@@ -250,7 +252,7 @@
     props = data;
     const groups = new Map();
     for (const p of propOrder()) { const k = p.sector || "Other"; groups.set(k, [...(groups.get(k) || []), p]); }
-    const opts = [...groups].map(([k, list]) => `<optgroup label="${esc(k)}">` + list.map((p) => `<option value="${esc(p.code)}">${esc(p.code)}${p.priced ? " (suggestions)" : ""}</option>`).join("") + "</optgroup>").join("");
+    const opts = [...groups].map(([k, list]) => `<optgroup label="${esc(k)}">` + list.map((p) => `<option value="${esc(p.code)}">${esc(p.code)}${p.priced ? " (suggestions)" : KIMI_PROPS.includes(p.code) ? " (priced by Kimi)" : ""}</option>`).join("") + "</optgroup>").join("");
     for (const id of ["fProp", "logProp"]) { const v = $(id).value; $(id).innerHTML = '<option value="">All</option>' + opts; $(id).value = v; }
   }
 
@@ -504,7 +506,7 @@
     const parts = [`<span class="t">${fmtDate(s0.stay_date)} · ${esc(s0.property_code)}</span>`];
     if (d.sector) parts.push(`<span class="help">${esc(d.sector)}</span>`);
     if (d.occ != null) parts.push(`<span><span class="k">Hotel booked</span><b>${Math.round(d.occ * 100)}%</b></span>`);
-    parts.push('<span class="pill">Data only: no suggested price</span>');
+    parts.push(KIMI_PROPS.includes(s0.property_code) ? '<span class="pill off">Priced in Kimi\'s dashboard: set a price here only if needed</span>' : '<span class="pill">Data only: no suggested price</span>');
     if (d.minNights >= 6) parts.push(`<span class="pill off">Serviced apartment: ${d.minNights}-night minimum stay</span>`);
     const evs = evList(d);
     parts.push(`<span><span class="k">Event${evs.length > 1 ? "s" : ""}</span>${evs.length ? evs.map((x) => `<b>${esc(x)}</b>`).join(' <span class="help">·</span> ') : d.smallEvent ? `None that counts <span class="help">(${esc(d.smallEvent)})</span>` : "None"}</span>`);
@@ -698,6 +700,7 @@
       if (b.dataset.a === "change") {
         const lim = limitsOf(s), info = isInfo(s), below = belowOk(s);
         if (info && !lim) return alert("This room has no Minimum and Maximum in the app yet, so its price can't be set here.");
+        if (info && KIMI_PROPS.includes(s.property_code) && !confirm(`${s.property_code} is priced in Kimi's dashboard.\n\nSet this price here only if Kimi's dashboard can't be used, so the two dashboards don't send different prices. Continue?`)) return;
         const v = prompt(`${info ? "Price" : "New price"} for ${s.room_name}, ${fmtDate(s.stay_date)} (${s.property_code}), now ${money(s.current_rate)} (S$)` +
           (lim ? (below ? `\nAllowed: up to S$${Math.round(lim.max)}. Below the Minimum S$${Math.round(lim.min)} is allowed for this night (0 to 3 days away, hotel under 90% booked) after a red check.` : `\nAllowed: S$${Math.round(lim.min)} to S$${Math.round(lim.max)}`) : ""),
           Math.round(info ? s.current_rate : s.suggested_rate));
