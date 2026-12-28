@@ -212,7 +212,7 @@
       <button id="bwSend" class="primary">Send ticked to Cloudbeds</button>
       <span id="bwSheet" class="help"></span>
     </div>
-    <div class="card help">The app picks the nights that have just moved into a new booking window (0-7, 8-14, 15-30, 31-45, 46-59, 60-74 or 75+ days before arrival) and shows that window's rate from the rate sheet. Only nights where today's Cloudbeds price is different are listed.<br>
+    <div class="card help">The app picks the nights that have just moved into a new booking window (0-7, 8-14, 15-30, 31-45, 46-59, 60-74 or 75+ days before arrival) and shows that window's rate from the rate sheet. Only nights where today's Cloudbeds price is different are listed (differences under S$3 are left out).<br>
       <b>Event nights</b> (Medium, High or Very High on the Events tab) use the 2026 IA Rate plus your event rule instead: Medium +10%, High +20%, Very High = the Maximum.<br>
       <b>Nothing changes until you tick nights and click "Send ticked to Cloudbeds".</b> You can change any price first. Not ticked, for you to check: a lower price on a busy night (90%+ booked or only 1-2 rooms left), an event night where today's price is already higher or the property is slow, and any price outside the room's Minimum-Maximum.</div>
     <div id="bwList"></div>
@@ -1135,6 +1135,9 @@
       if (rErr) throw new Error(rErr.message);
       if (!rates || !rates.length) return ($("bwList").innerHTML = '<div class="card help">The rate sheet is not loaded in the app yet.</div>');
       $("bwSheet").textContent = "Rate sheet: " + (rates[0].sheet || "loaded") + ".";
+      const { data: sm } = await sb.from("settings").select("value").eq("key", "smallest_change").maybeSingle();
+      const small = Number(sm?.value ?? 3) || 0; // differences smaller than this are left out (the app's smallest change)
+      let tiny = 0;
       const rateBy = new Map(rates.map((r) => [r.cloudbeds_room_type_id, r]));
       let dates = null;
       if (moved !== "all") {
@@ -1188,6 +1191,7 @@
           if (price != null && price < cur && (full || few)) hold = "Busy (" + [full ? Math.round(occ * 100) + "% booked" : "", few ? `only ${left} of ${units ?? "?"} left` : ""].filter(Boolean).join(", ") + "), so not lowering.";
         }
         if (!(price > 0) || price === cur) continue;
+        if (Math.abs(price - cur) < small) { tiny++; continue; }
         if (!hold && (min == null || max == null)) hold = "No Minimum and Maximum in the app for this room, so it can't be sent.";
         else if (!hold && price < min) hold = `Below this room's Minimum (${money(min)}), so it can't be sent from here.`;
         else if (!hold && price > max) hold = `Above this room's Maximum (${money(max)}), so it can't be sent.`;
@@ -1195,19 +1199,20 @@
       }
       bwRows = out;
       const done = await bwToday();
+      const tinyNote = tiny ? ` ${tiny} night${tiny === 1 ? " is" : "s are"} left out because the difference is under S$${small}.` : "";
       if (!out.length) {
         let msg = "Nothing to update: every night picked already has the rate sheet price, or is sold out.";
         if (!sugg.length) {
           const { count } = await sb.from("suggestions").select("id", { count: "exact", head: true }).eq("run_date", today);
           if (!count) msg = 'Today\'s data is not loaded yet. Click "Make suggestions" (or do Today\'s checklist) first.';
         }
-        return ($("bwList").innerHTML = done + `<div class="card help">${msg}</div>`);
+        return ($("bwList").innerHTML = done + `<div class="card help">${msg}${tinyNote}</div>`);
       }
       const order = propOrder().map((p) => p.code), byProp = new Map();
       for (const x of out) byProp.set(x.s.property_code, [...(byProp.get(x.s.property_code) || []), x]);
       const codes = [...byProp.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
       const ticked = out.filter((x) => !x.hold).length;
-      $("bwList").innerHTML = done + `<div class="card help"><b>${out.length} night${out.length === 1 ? "" : "s"} to update</b>: ${ticked} ticked, ${out.length - ticked} not ticked (see the note on each).</div>` +
+      $("bwList").innerHTML = done + `<div class="card help"><b>${out.length} night${out.length === 1 ? "" : "s"} to update</b>: ${ticked} ticked, ${out.length - ticked} not ticked (see the note on each).${tinyNote}</div>` +
         codes.map((c) => bwCard(c, byProp.get(c))).join("");
     } catch (err) { $("bwList").innerHTML = `<div class="card help">Could not load: ${esc(err.message)}</div>`; }
   }
