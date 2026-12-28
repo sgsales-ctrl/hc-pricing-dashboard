@@ -31,6 +31,12 @@
   .evups { margin:10px 0 8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
   table.evtable tr.evhold td { color:var(--muted); }
   #evStrip:not([hidden]) { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; }
+  /* Booking window rates (Ann, 28 Dec) */
+  table.bwtable td { vertical-align:middle; }
+  table.bwtable tr.bwhold td { color:var(--muted); }
+  table.bwtable input.bwp { width:80px; padding:4px 6px; text-align:right; font:inherit; }
+  table.bwtable td.bwnote { white-space:normal; min-width:230px; font-size:12px; }
+  #bwSend[disabled] { opacity:.5; }
   nav { display:flex; gap:4px; margin:4px 0 12px; }
   nav button { border:none; background:none; padding:8px 12px; border-bottom:2px solid transparent; border-radius:0; }
   nav button.active { border-bottom-color:var(--accent); font-weight:600; }
@@ -167,6 +173,7 @@
   <nav>
     <button data-tab="sugg" class="active">Suggestions</button>
     <button data-tab="events">Big events</button>
+    <button data-tab="bw">Booking window</button>
     <button data-tab="data">Data check</button>
     <button data-tab="log">Log</button>
   </nav>
@@ -196,6 +203,19 @@
       <span class="help">Events on the Events tab at Medium, High or Very High, highest first (Level filters by the event's highest level). For each event: the properties to bump up, using your event rule (Very High: up to the Maximum; High: +20%; Medium: +10%). No raise within 3 days of arrival, or when the property is slow (under 50% booked 4 to 30 days out). Booked % is the average over the event nights.</span>
     </div>
     <div id="evList"></div>
+  </section>
+
+  <section id="tab-bw" hidden>
+    <div class="card bar">
+      <label style="margin:0">Property <select id="bwProp"><option value="">All</option></select></label>
+      <label style="margin:0">Nights <select id="bwMoved"><option value="0">Moved to a new window today</option><option value="2" selected>Moved in the last 3 days</option><option value="6">Moved in the last 7 days</option><option value="all">Every night that doesn't match (next 90 days)</option></select></label>
+      <button id="bwSend" class="primary">Send ticked to Cloudbeds</button>
+      <span id="bwSheet" class="help"></span>
+    </div>
+    <div class="card help">The app picks the nights that have just moved into a new booking window (0-7, 8-14, 15-30, 31-45, 46-59, 60-74 or 75+ days before arrival) and shows that window's rate from the rate sheet. Only nights where today's Cloudbeds price is different are listed.<br>
+      <b>Event nights</b> (Medium, High or Very High on the Events tab) use the 2026 IA Rate plus your event rule instead: Medium +10%, High +20%, Very High = the Maximum.<br>
+      <b>Nothing changes until you tick nights and click "Send ticked to Cloudbeds".</b> You can change any price first. Not ticked, for you to check: a lower price on a busy night (90%+ booked or only 1-2 rooms left), an event night where today's price is already higher or the property is slow, and any price outside the room's Minimum-Maximum.</div>
+    <div id="bwList"></div>
   </section>
 
   <section id="tab-data" hidden>
@@ -271,7 +291,7 @@
     const groups = new Map();
     for (const p of propOrder()) { const k = p.sector || "Other"; groups.set(k, [...(groups.get(k) || []), p]); }
     const opts = [...groups].map(([k, list]) => `<optgroup label="${esc(k)}">` + list.map((p) => `<option value="${esc(p.code)}">${esc(p.code)}${p.priced ? " (suggestions)" : ""}</option>`).join("") + "</optgroup>").join("");
-    for (const id of ["fProp", "logProp"]) { const v = $(id).value; $(id).innerHTML = '<option value="">All</option>' + opts; $(id).value = v; }
+    for (const id of ["fProp", "logProp", "bwProp"]) { const v = $(id).value; $(id).innerHTML = '<option value="">All</option>' + opts; $(id).value = v; }
   }
 
   $("saveCfg").onclick = () => {
@@ -293,8 +313,9 @@
 
   document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => {
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
-    ["sugg", "events", "data", "log"].forEach((t) => ($("tab-" + t).hidden = t !== b.dataset.tab));
+    ["sugg", "events", "bw", "data", "log"].forEach((t) => ($("tab-" + t).hidden = t !== b.dataset.tab));
     if (b.dataset.tab === "events") loadEvents();
+    if (b.dataset.tab === "bw") loadBw();
     if (b.dataset.tab === "data") loadData();
     if (b.dataset.tab === "log") loadLog();
   }));
@@ -1074,6 +1095,190 @@
       $("evMore").onclick = (ev) => { ev.preventDefault(); document.querySelector('nav button[data-tab="events"]').click(); };
     } catch (err) { $("evStrip").hidden = true; }
   }
+
+  // ---------- Booking window rates (Ann, 28 Dec): nights that just moved into a new booking window, with the rate sheet's price ----------
+  // Rates come from the window_rates table (the "2026 Apartment Rates" sheet). A night moves into a window on the day its lead time
+  // reaches the window's top end (7 days out it moves from 8-14 to 0-7). 75+ nights are new when they first come into the 90-day range.
+  // Event nights: 2026 IA Rate + event rule (Medium +10%, High +20%, Very High = Maximum). Busy nights are not lowered.
+  // Nothing is sent until someone ticks nights and clicks Send: each one is saved as a "changed" decision and goes through the usual send checks.
+  const BW = [
+    { k: "d0_7", lo: 0, hi: 7, name: "0-7 days" }, { k: "d8_14", lo: 8, hi: 14, name: "8-14 days" }, { k: "d15_30", lo: 15, hi: 30, name: "15-30 days" },
+    { k: "d31_45", lo: 31, hi: 45, name: "31-45 days" }, { k: "d46_59", lo: 46, hi: 59, name: "46-59 days" }, { k: "d60_74", lo: 60, hi: 74, name: "60-74 days" },
+    { k: "d75_plus", lo: 75, hi: 89, name: "75+ days" },
+  ];
+  const EV_UP = { "Medium": 0.1, "High": 0.2 };
+  let bwRows = [];
+  async function bwAll(build) {
+    let all = [];
+    for (let from = 0; from < 30000; from += 1000) {
+      const { data, error } = await build().range(from, from + 999);
+      if (error) throw new Error(error.message);
+      all = all.concat(data || []);
+      if (!data || data.length < 1000) break;
+    }
+    return all;
+  }
+  async function bwToday() {
+    const { data } = await sb.from("suggestions").select("status,send_message").eq("run_date", sgToday()).like("decision_note", "Booking window:%");
+    if (!data || !data.length) return "";
+    const sent = data.filter((r) => r.status === "sent").length, failed = data.filter((r) => r.status === "failed");
+    const waiting = data.filter((r) => r.status === "approved" || r.status === "changed").length;
+    const why = [...new Set(failed.map((r) => String(r.send_message || "").replace(/\.$/, "")).filter(Boolean))].slice(0, 3);
+    return `<div class="card help">From this tab today: <b>${sent} sent to Cloudbeds</b>` + (waiting ? `, ${waiting} saved but not sent yet (find them on the Suggestions tab)` : "") +
+      (failed.length ? `, <span class="err">${failed.length} not sent</span>: ${esc(why.join(" | "))}` : "") + ". Each one is in the Log tab.</div>";
+  }
+  async function loadBw() {
+    $("bwList").innerHTML = '<div class="card help">Loading…</div>';
+    try {
+      const today = sgToday(), moved = $("bwMoved").value, prop = $("bwProp").value;
+      const { data: rates, error: rErr } = await sb.from("window_rates").select("*");
+      if (rErr) throw new Error(rErr.message);
+      if (!rates || !rates.length) return ($("bwList").innerHTML = '<div class="card help">The rate sheet is not loaded in the app yet.</div>');
+      $("bwSheet").textContent = "Rate sheet: " + (rates[0].sheet || "loaded") + ".";
+      const rateBy = new Map(rates.map((r) => [r.cloudbeds_room_type_id, r]));
+      let dates = null;
+      if (moved !== "all") {
+        dates = [];
+        for (const w of BW) for (let i = 0; i <= Number(moved); i++) if (w.hi - i >= w.lo) dates.push(evAdd(today, w.hi - i));
+      }
+      const sugg = await bwAll(() => {
+        let q = sb.from("suggestions").select("id,stay_date,property_code,cloudbeds_room_type_id,room_name,current_rate,details,status").eq("run_date", today).eq("status", "pending")
+          .order("stay_date").order("property_code").order("current_rate").order("id");
+        if (dates) q = q.in("stay_date", dates);
+        if (prop) q = q.eq("property_code", prop);
+        return q;
+      });
+      const { data: evs, error: eErr } = await sb.from("events").select("name,first_night,last_night,level_bqq,level_kg,level_cn").gte("last_night", today);
+      if (eErr) throw new Error(eErr.message);
+      const evBy = new Map(); // "CODE|night" -> the strongest event there
+      for (const p of props) {
+        const col = "level_" + String(p.events_as || p.code).toLowerCase();
+        for (const e of evs || []) {
+          if (!EV_RANK[e[col]]) continue;
+          let n = 0;
+          for (let d = e.first_night < today ? today : e.first_night; d <= e.last_night && n < 120; d = evAdd(d, 1), n++) {
+            const k = `${p.code}|${d}`, cur = evBy.get(k);
+            if (!cur || EV_RANK[e[col]] > EV_RANK[cur.lvl]) evBy.set(k, { lvl: e[col], name: e.name });
+          }
+        }
+      }
+      const out = [];
+      for (const s of sugg) {
+        const r = rateBy.get(s.cloudbeds_room_type_id);
+        const days = daysOutOf(s), w = BW.find((x) => days >= x.lo && days <= x.hi);
+        if (!r || !w) continue;
+        const room = rooms.find((x) => x.cloudbeds_room_type_id === s.cloudbeds_room_type_id) || {};
+        const min = room.minimum != null ? Math.round(Number(room.minimum)) : null, max = room.maximum != null ? Math.round(Number(room.maximum)) : null;
+        const d = s.details || {}, occ = d.occ != null ? Number(d.occ) : null, left = d.left != null ? Number(d.left) : null;
+        const cur = Math.round(Number(s.current_rate ?? 0));
+        const ev = evBy.get(`${s.property_code}|${s.stay_date}`);
+        let price = null, basis = "", hold = "";
+        if (ev) {
+          const ia = Number(r.ia_rate ?? room.ia_rate);
+          if (ev.lvl === "Very High") { price = max; basis = "Event (Very High): the Maximum"; }
+          else { price = Math.round(ia * (1 + EV_UP[ev.lvl])); basis = `Event (${ev.lvl}): IA Rate ${money(ia)} +${Math.round(EV_UP[ev.lvl] * 100)}%`; }
+          const slow = occ != null && ((days <= 3 && occ < 0.9) || (days >= 4 && days <= 30 && occ < 0.5));
+          if (price != null && price < cur) hold = `Today's price ${money(cur)} is already higher than the event price.`;
+          else if (slow) hold = `Slow: only ${Math.round(occ * 100)}% booked, so the event rule says hold.`;
+        } else {
+          price = r[w.k] != null ? Math.round(Number(r[w.k])) : null;
+          basis = "Rate sheet, " + w.name;
+          const units = d.units != null ? Number(d.units) : null;
+          const full = occ != null && occ >= 0.9, few = left != null && left <= 2 && (units == null || units > 2); // "1-2 left" only counts for room types with 3+ rooms
+          if (price != null && price < cur && (full || few)) hold = "Busy (" + [full ? Math.round(occ * 100) + "% booked" : "", few ? `only ${left} of ${units ?? "?"} left` : ""].filter(Boolean).join(", ") + "), so not lowering.";
+        }
+        if (!(price > 0) || price === cur) continue;
+        if (!hold && (min == null || max == null)) hold = "No Minimum and Maximum in the app for this room, so it can't be sent.";
+        else if (!hold && price < min) hold = `Below this room's Minimum (${money(min)}), so it can't be sent from here.`;
+        else if (!hold && price > max) hold = `Above this room's Maximum (${money(max)}), so it can't be sent.`;
+        out.push({ s, days, w, ago: w.hi - days, cur, price, basis, hold, ev, occ, left, units: d.units, min, max });
+      }
+      bwRows = out;
+      const done = await bwToday();
+      if (!out.length) {
+        let msg = "Nothing to update: every night picked already has the rate sheet price, or is sold out.";
+        if (!sugg.length) {
+          const { count } = await sb.from("suggestions").select("id", { count: "exact", head: true }).eq("run_date", today);
+          if (!count) msg = 'Today\'s data is not loaded yet. Click "Make suggestions" (or do Today\'s checklist) first.';
+        }
+        return ($("bwList").innerHTML = done + `<div class="card help">${msg}</div>`);
+      }
+      const order = propOrder().map((p) => p.code), byProp = new Map();
+      for (const x of out) byProp.set(x.s.property_code, [...(byProp.get(x.s.property_code) || []), x]);
+      const codes = [...byProp.keys()].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+      const ticked = out.filter((x) => !x.hold).length;
+      $("bwList").innerHTML = done + `<div class="card help"><b>${out.length} night${out.length === 1 ? "" : "s"} to update</b>: ${ticked} ticked, ${out.length - ticked} not ticked (see the note on each).</div>` +
+        codes.map((c) => bwCard(c, byProp.get(c))).join("");
+    } catch (err) { $("bwList").innerHTML = `<div class="card help">Could not load: ${esc(err.message)}</div>`; }
+  }
+  function bwCard(code, list) {
+    const p = props.find((x) => x.code === code) || {};
+    const trs = list.map((x) => {
+      const diff = x.price - x.cur;
+      const booked = [x.occ != null ? Math.round(x.occ * 100) + "% booked" : "", x.left != null ? `${x.left}${x.units ? " of " + x.units : ""} left` : ""].filter(Boolean).join("<br>");
+      const when = x.w.k === "d75_plus" ? (x.ago === 0 ? "new in the 90 days today" : `new in the 90 days ${x.ago === 1 ? "yesterday" : x.ago + " days ago"}`)
+        : x.ago === 0 ? "moved today" : x.ago === 1 ? "moved yesterday" : `moved ${x.ago} days ago`;
+      return `<tr class="${x.hold ? "bwhold" : ""}"><td><input type="checkbox" class="bwc" data-id="${x.s.id}"${x.hold ? "" : " checked"}></td>` +
+        `<td>${esc(x.s.room_name)}</td><td>${esc(fmtDate(x.s.stay_date))}<div class="help">${x.days === 0 ? "tonight" : x.days === 1 ? "tomorrow" : x.days + " days out"}</div></td>` +
+        `<td>${esc(x.w.name)}<div class="help">${esc(when)}</div></td><td class="num">${booked || DASH}</td>` +
+        `<td>${x.ev ? `<span class="evpill ev${EV_RANK[x.ev.lvl]}">${esc(x.ev.lvl)}</span> ${esc(x.ev.name)}` : DASH}</td>` +
+        `<td class="num">${money(x.cur)}</td><td class="num"><input type="number" class="bwp" data-id="${x.s.id}" value="${x.price}" min="1" step="1"></td>` +
+        `<td class="num bwdiff ${diff > 0 ? "up" : "down"}">${signed(diff)}</td><td class="bwnote">${esc(x.basis)}${x.hold ? `<div class="flag">⚑ ${esc(x.hold)}</div>` : ""}</td></tr>`;
+    }).join("");
+    const n = list.filter((x) => !x.hold).length;
+    return `<div class="card"><div class="ghbar"><span class="t">${esc(code)}</span><span class="help">${esc(p.sector || "")}</span><span>${list.length} night${list.length === 1 ? "" : "s"}, ${n} ticked</span>` +
+      `<label style="margin:0;font-weight:normal"><input type="checkbox" class="bwall"${n === list.length ? " checked" : ""}> Tick all</label></div>` +
+      `<div class="scroll"><table class="bwtable"><tr><th></th><th>Room</th><th>Night</th><th>Window</th><th class="num">Booked</th><th>Event</th><th class="num">Today</th><th class="num">New price</th><th class="num">Change</th><th>Why</th></tr>${trs}</table></div></div>`;
+  }
+  $("bwMoved").onchange = loadBw;
+  $("bwProp").onchange = loadBw;
+  $("bwList").onchange = (e) => {
+    if (e.target.classList.contains("bwall")) e.target.closest(".card").querySelectorAll("input.bwc").forEach((c) => (c.checked = e.target.checked));
+  };
+  $("bwList").oninput = (e) => {
+    const t = e.target; if (!t.classList.contains("bwp")) return;
+    const x = bwRows.find((r) => String(r.s.id) === t.dataset.id); if (!x) return;
+    const diff = Math.round(Number(t.value) || 0) - x.cur, td = t.closest("tr").querySelector("td.bwdiff");
+    td.textContent = signed(diff); td.className = "num bwdiff " + (diff > 0 ? "up" : diff < 0 ? "down" : "");
+  };
+  $("bwSend").onclick = async () => {
+    if (busy) return;
+    if (sendMode === "off") return say("Sending to Cloudbeds is off, so nothing can be sent.", true);
+    const pick = [...document.querySelectorAll("#bwList input.bwc:checked")].map((c) => {
+      const x = bwRows.find((r) => String(r.s.id) === c.dataset.id);
+      const inp = document.querySelector(`#bwList input.bwp[data-id="${c.dataset.id}"]`);
+      return x ? { x, price: Math.round(Number(inp && inp.value)) } : null;
+    }).filter(Boolean);
+    if (!pick.length) return say("Tick at least one night first.", true);
+    if (sendMode === "test" && pick.length !== 1) return say("Sending is in test mode: tick one night only.", true);
+    if (pick.length > 300) return say(`${pick.length} nights ticked: the most in one go is 300. Choose one property at a time.`, true);
+    const bad = pick.filter((p) => !(p.price > 0) || p.x.min == null || p.x.max == null || p.price < p.x.min || p.price > p.x.max);
+    if (bad.length) { const b = bad[0].x; return say(`${bad.length} ticked price${bad.length === 1 ? " is" : "s are"} outside the room's Minimum-Maximum (e.g. ${b.s.property_code} ${b.s.room_name}, ${fmtDate(b.s.stay_date)}: allowed ${money(b.min)} to ${money(b.max)}). Change or untick ${bad.length === 1 ? "it" : "them"}.`, true); }
+    const drops = pick.filter((p) => p.x.cur - p.price >= BIG_DROP);
+    if (drops.length) {
+      const html = `<p style="margin:4px 0">${drops.length} of these lower the price by S$${BIG_DROP} or more. Please check them:</p>` +
+        drops.slice(0, 12).map((p) => `<div class="dropline">${esc(p.x.s.room_name)}, ${fmtDate(p.x.s.stay_date)} (${esc(p.x.s.property_code)}): ${money(p.x.cur)} → ${money(p.price)} (-S$${p.x.cur - p.price})</div>`).join("") +
+        (drops.length > 12 ? `<p class="help">…and ${drops.length - 12} more.</p>` : "");
+      if ((await confirmDrop("Big price drops: please reconfirm", html, "Yes, include these lower prices")) !== "yes") return;
+    }
+    const ups = pick.filter((p) => p.price > p.x.cur).length;
+    if (!confirm(`Send ${pick.length} price${pick.length === 1 ? "" : "s"} to Cloudbeds (${ups} up, ${pick.length - ups} down)?\n\nThis changes the live prices in Cloudbeds.`)) return;
+    $("bwSend").disabled = true;
+    const ids = [];
+    try {
+      for (let i = 0; i < pick.length; i += 10) await Promise.all(pick.slice(i, i + 10).map(async (p) => {
+        const note = "Booking window: " + p.x.basis + (p.price !== p.x.price ? ` (suggested ${money(p.x.price)}, changed by hand)` : "") + (p.x.cur - p.price >= BIG_DROP ? "; " + dropNote(p.x.s, p.price) : "");
+        const { data, error } = await sb.from("suggestions").update({ status: "changed", final_rate: p.price, decided_by: user.id, decided_by_email: user.email, decided_at: new Date().toISOString(), decision_note: note })
+          .eq("id", p.x.s.id).eq("status", "pending").select("id");
+        if (error) throw error;
+        (data || []).forEach((r) => ids.push(r.id));
+      }));
+    } catch (err) { $("bwSend").disabled = false; say("Could not save: " + err.message, true); return loadBw(); }
+    $("bwSend").disabled = false;
+    if (!ids.length) { say("Nothing was saved: someone may have decided these nights already. The list is refreshed.", true); return loadBw(); }
+    await callFn("send", `Sending ${ids.length} booking-window price${ids.length === 1 ? "" : "s"} to Cloudbeds`, { ids });
+    await loadBw();
+  };
 
   async function loadData() {
     await loadRooms();
