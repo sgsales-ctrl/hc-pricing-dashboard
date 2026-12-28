@@ -191,7 +191,9 @@
   <section id="tab-events" hidden>
     <div class="card bar">
       <label style="margin:0">Show <select id="evDays"><option value="30">Next 30 days</option><option value="90">Next 90 days</option><option value="0" selected>All upcoming</option></select></label>
-      <span class="help">Events on the Events tab at Medium, High or Very High, highest first. For each event: the properties to bump up, using your event rule (Very High: up to the Maximum; High: +20%; Medium: +10%). No raise within 3 days of arrival, or when the property is slow (under 50% booked 4 to 30 days out). Booked % is the average over the event nights.</span>
+      <label style="margin:0">Level <select id="evLvl"><option value="0" selected>All levels</option><option value="3">Very High</option><option value="2">High</option><option value="1">Medium</option></select></label>
+      <label style="margin:0">Month <select id="evMonth"><option value="" selected>All months</option></select></label>
+      <span class="help">Events on the Events tab at Medium, High or Very High, highest first (Level filters by the event's highest level). For each event: the properties to bump up, using your event rule (Very High: up to the Maximum; High: +20%; Medium: +10%). No raise within 3 days of arrival, or when the property is slow (under 50% booked 4 to 30 days out). Booked % is the average over the event nights.</span>
     </div>
     <div id="evList"></div>
   </section>
@@ -1043,9 +1045,15 @@
   async function loadEvents() {
     $("evList").innerHTML = '<div class="card help">Loading events…</div>';
     try {
-      const days = Number($("evDays").value);
-      const all = (await evData()).filter((x) => !days || x.daysOut <= days);
-      if (!all.length) return ($("evList").innerHTML = `<div class="card help">No events at Medium or above on the Events tab${days ? ` in the next ${days} days` : ""}.</div>`);
+      const days = Number($("evDays").value), lvl = Number($("evLvl").value), pick = $("evMonth").value;
+      const data = await evData();
+      const months = [...new Set(data.flatMap((x) => x.nights.map((d) => d.slice(0, 7))))].sort();
+      const monName = (m) => new Date(m + "-01T00:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+      $("evMonth").innerHTML = '<option value="">All months</option>' + months.map((m) => `<option value="${m}">${monName(m)}</option>`).join("");
+      const mon = months.includes(pick) ? pick : "";
+      $("evMonth").value = mon;
+      const all = data.filter((x) => (!days || x.daysOut <= days) && (!lvl || x.top === lvl) && (!mon || x.nights.some((d) => d.startsWith(mon))));
+      if (!all.length) return ($("evList").innerHTML = `<div class="card help">No events match these filters${days ? ` (next ${days} days)` : ""}${lvl ? ` (${EV_NAME[lvl]})` : ""}${mon ? ` (${monName(mon)})` : ""}. Events need a Medium, High or Very High level on the Events tab to show here.</div>`);
       $("evList").innerHTML = [3, 2, 1].map((n) => {
         const grp = all.filter((x) => x.top === n);
         return grp.length ? `<h3 class="evh"><span class="evpill ev${n}">${EV_NAME[n]}</span> ${grp.length} event${grp.length > 1 ? "s" : ""}</h3>` + grp.map(evCard).join("") : "";
@@ -1053,6 +1061,8 @@
     } catch (err) { $("evList").innerHTML = `<div class="card help">Could not load the events: ${esc(err.message)}</div>`; }
   }
   $("evDays").onchange = loadEvents;
+  $("evLvl").onchange = loadEvents;
+  $("evMonth").onchange = loadEvents;
   // Highlight at the top of the Suggestions tab: big events in the next 30 days with properties to bump up.
   async function loadEvStrip() {
     try {
