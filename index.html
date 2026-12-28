@@ -24,6 +24,13 @@
   .bar { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; }
   .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; background:#eef2f6; }
   .pill.off { background:#fef0c7; color:#93370d; } .pill.on { background:#d1fadf; color:var(--good); }
+  /* Big events (Ann, 28 Dec) */
+  .evpill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:700; }
+  .evpill.ev3 { background:#fee4e2; color:#b42318; } .evpill.ev2 { background:#fef0c7; color:#93370d; } .evpill.ev1 { background:#eef2f6; color:#344054; }
+  h3.evh { margin:18px 4px 8px; }
+  .evups { margin:10px 0 8px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  table.evtable tr.evhold td { color:var(--muted); }
+  #evStrip:not([hidden]) { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; }
   nav { display:flex; gap:4px; margin:4px 0 12px; }
   nav button { border:none; background:none; padding:8px 12px; border-bottom:2px solid transparent; border-radius:0; }
   nav button.active { border-bottom-color:var(--accent); font-weight:600; }
@@ -159,11 +166,13 @@
 
   <nav>
     <button data-tab="sugg" class="active">Suggestions</button>
+    <button data-tab="events">Big events</button>
     <button data-tab="data">Data check</button>
     <button data-tab="log">Log</button>
   </nav>
 
   <section id="tab-sugg">
+    <div id="evStrip" class="card" hidden></div>
     <div class="card bar">
       <label style="margin:0">Property <select id="fProp"><option value="">All</option><option>BQQ</option><option>KG</option><option>CN</option></select></label>
       <label style="margin:0">Show <select id="fStatus"><option value="todo">To do: decide or send</option><option value="">Everything today</option><option value="approved,changed">Approved or changed</option><option value="rejected">Rejected</option><option value="sent,failed">Sent, or could not send</option></select></label>
@@ -177,6 +186,14 @@
     <div class="help" id="suggCount" style="margin:0 0 8px 4px">
     </div>
     <div class="scroll card" style="padding:0"><table id="suggTable"></table></div>
+  </section>
+
+  <section id="tab-events" hidden>
+    <div class="card bar">
+      <label style="margin:0">Show <select id="evDays"><option value="30">Next 30 days</option><option value="90">Next 90 days</option><option value="0" selected>All upcoming</option></select></label>
+      <span class="help">Events on the Events tab at Medium, High or Very High, highest first. For each event: the properties to bump up, using your event rule (Very High: up to the Maximum; High: +20%; Medium: +10%). No raise within 3 days of arrival, or when the property is slow (under 50% booked 4 to 30 days out). Booked % is the average over the event nights.</span>
+    </div>
+    <div id="evList"></div>
   </section>
 
   <section id="tab-data" hidden>
@@ -238,6 +255,7 @@
     $("checkModal").hidden = false;
     await Promise.all([loadStatus(), loadRooms(), loadProps()]);
     await loadSugg();
+    loadEvStrip();
   }
 
   // ---------- Properties: BQQ gets price suggestions; every other property shows data only (Ann, 23 Nov) ----------
@@ -273,7 +291,8 @@
 
   document.querySelectorAll("nav button").forEach((b) => (b.onclick = () => {
     document.querySelectorAll("nav button").forEach((x) => x.classList.toggle("active", x === b));
-    ["sugg", "data", "log"].forEach((t) => ($("tab-" + t).hidden = t !== b.dataset.tab));
+    ["sugg", "events", "data", "log"].forEach((t) => ($("tab-" + t).hidden = t !== b.dataset.tab));
+    if (b.dataset.tab === "events") loadEvents();
     if (b.dataset.tab === "data") loadData();
     if (b.dataset.tab === "log") loadLog();
   }));
@@ -973,6 +992,79 @@
   $("exportComp").onclick = exportCompetitors;
 
   // ---------- Data check ----------
+  // ---------- Big events (Ann, 28 Dec): Events tab events at Medium or above, highest first, and which properties to bump up ----------
+  // Each property uses its own Events tab column (events_as: BQQ, KG or CN). Event rule: Very High up to the Maximum, High +20%,
+  // Medium +10%; no raise within 3 days of arrival or on a slow date (under 90% booked within 3 days, under 50% booked 4 to 30 days out).
+  const EV_RANK = { "Very High": 3, "High": 2, "Medium": 1 };
+  const EV_NAME = ["", "Medium", "High", "Very High"];
+  const EV_BUMP = { "Very High": "to the Maximum", "High": "+20%", "Medium": "+10%" };
+  const evAdd = (d, n) => new Date(Date.parse(d + "T00:00:00Z") + n * 86400e3).toISOString().slice(0, 10);
+  const evDay = (d) => fmtDate(d) + (d.slice(0, 4) !== sgToday().slice(0, 4) ? " " + d.slice(0, 4) : "");
+  const evDates = (e) => (e.first_night === e.last_night ? evDay(e.first_night) : `${evDay(e.first_night)} to ${evDay(e.last_night)}`);
+  const evWhen = (x) => (x.daysOut <= 0 ? "on now" : x.daysOut === 1 ? "tomorrow" : `in ${x.daysOut} days`);
+  async function evData() {
+    const today = sgToday();
+    const { data: evs, error } = await sb.from("events").select("id,name,first_night,last_night,level_bqq,level_kg,level_cn,venue").gte("last_night", today).order("first_night");
+    if (error) throw new Error(error.message);
+    const list = (evs || []).filter((e) => ["level_bqq", "level_kg", "level_cn"].some((k) => EV_RANK[e[k]]));
+    let occBy = new Map();
+    if (list.length) {
+      const { data: occ, error: oErr } = await sb.from("occupancy").select("property_code,stay_date,occupancy").gte("stay_date", today).lt("stay_date", evAdd(today, 92));
+      if (oErr) throw new Error(oErr.message);
+      occBy = new Map((occ || []).map((o) => [`${o.property_code}|${o.stay_date}`, Number(o.occupancy)]));
+    }
+    return list.map((e) => {
+      const first = e.first_night < today ? today : e.first_night;
+      const nights = [];
+      for (let d = first; d <= e.last_night && nights.length < 31; d = evAdd(d, 1)) nights.push(d);
+      const daysOut = Math.round((Date.parse(first + "T00:00:00Z") - Date.parse(today + "T00:00:00Z")) / 86400e3);
+      const rows = propOrder().map((p) => {
+        const lvl = e["level_" + String(p.events_as || p.code).toLowerCase()];
+        if (!EV_RANK[lvl]) return null;
+        const os = nights.map((d) => occBy.get(`${p.code}|${d}`)).filter((v) => v != null && !isNaN(v));
+        const occ = os.length ? os.reduce((a, b) => a + b, 0) / os.length : null;
+        const slowAt = daysOut <= 3 ? 0.9 : daysOut <= 30 ? 0.5 : null;
+        if (daysOut <= 3) return { p, lvl, occ, up: false, act: "No raise: within 3 days of arrival" };
+        if (slowAt != null && occ != null && occ < slowAt) return { p, lvl, occ, up: false, act: `Hold: only ${Math.round(occ * 100)}% booked` };
+        return { p, lvl, occ, up: true, act: `Bump up ${EV_BUMP[lvl]}` };
+      }).filter(Boolean);
+      return { e, nights, first, daysOut, rows, top: rows.reduce((m, r) => Math.max(m, EV_RANK[r.lvl]), 0) };
+    }).filter((x) => x.top > 0).sort((a, b) => b.top - a.top || a.first.localeCompare(b.first));
+  }
+  function evCard(x) {
+    const ups = x.rows.filter((r) => r.up);
+    const trs = x.rows.map((r) => `<tr class="${r.up ? "evup" : "evhold"}"><td><b>${esc(r.p.code)}</b> <span class="help">${esc(r.p.sector || "")}</span></td><td><span class="evpill ev${EV_RANK[r.lvl]}">${esc(r.lvl)}</span></td>` +
+      `<td class="num">${r.occ == null ? '<span class="help">no data yet</span>' : Math.round(r.occ * 100) + "%"}</td><td>${r.up ? `<b>${esc(r.act)}</b>` : esc(r.act)}</td></tr>`).join("");
+    return `<div class="card"><div class="ghbar"><span class="t">${esc(x.e.name)}</span><span class="evpill ev${x.top}">${EV_NAME[x.top]}</span><span>${esc(evDates(x.e))}</span><span class="help">${esc(evWhen(x))}${x.e.venue ? " · " + esc(x.e.venue) : ""}</span></div>` +
+      `<div class="evups"><span class="k">Bump up</span>${ups.length ? ups.map((r) => `<span class="pill on">${esc(r.p.code)} ${esc(EV_BUMP[r.lvl])}</span>`).join("") : '<span class="help">None right now (see the table)</span>'}</div>` +
+      `<div class="scroll"><table class="evtable"><tr><th>Property</th><th>Level here</th><th class="num">Booked (event nights)</th><th>What to do</th></tr>${trs}</table></div>` +
+      (x.top === 3 ? '<p class="help" style="margin-bottom:0">Very High: also consider a 3-night minimum stay in Cloudbeds.</p>' : "") + "</div>";
+  }
+  async function loadEvents() {
+    $("evList").innerHTML = '<div class="card help">Loading events…</div>';
+    try {
+      const days = Number($("evDays").value);
+      const all = (await evData()).filter((x) => !days || x.daysOut <= days);
+      if (!all.length) return ($("evList").innerHTML = `<div class="card help">No events at Medium or above on the Events tab${days ? ` in the next ${days} days` : ""}.</div>`);
+      $("evList").innerHTML = [3, 2, 1].map((n) => {
+        const grp = all.filter((x) => x.top === n);
+        return grp.length ? `<h3 class="evh"><span class="evpill ev${n}">${EV_NAME[n]}</span> ${grp.length} event${grp.length > 1 ? "s" : ""}</h3>` + grp.map(evCard).join("") : "";
+      }).join("");
+    } catch (err) { $("evList").innerHTML = `<div class="card help">Could not load the events: ${esc(err.message)}</div>`; }
+  }
+  $("evDays").onchange = loadEvents;
+  // Highlight at the top of the Suggestions tab: big events in the next 30 days with properties to bump up.
+  async function loadEvStrip() {
+    try {
+      const soon = (await evData()).filter((x) => x.daysOut <= 30);
+      if (!soon.length) { $("evStrip").hidden = true; return; }
+      $("evStrip").innerHTML = '<span class="k">Big events, next 30 days</span>' + soon.slice(0, 5).map((x) => `<span><span class="evpill ev${x.top}">${EV_NAME[x.top]}</span> <b>${esc(x.e.name)}</b> <span class="help">${esc(evDates(x.e))}: ${x.rows.some((r) => r.up) ? "bump up " + x.rows.filter((r) => r.up).map((r) => esc(r.p.code)).join(", ") : x.daysOut <= 3 ? "no raise (within 3 days)" : "hold (properties are slow)"}</span></span>`).join("") +
+        ' <a href="#" id="evMore">See all big events</a>';
+      $("evStrip").hidden = false;
+      $("evMore").onclick = (ev) => { ev.preventDefault(); document.querySelector('nav button[data-tab="events"]').click(); };
+    } catch (err) { $("evStrip").hidden = true; }
+  }
+
   async function loadData() {
     await loadRooms();
     $("roomTable").innerHTML = '<tr><th>Property</th><th>Room (Rate Rules)</th><th>Name in Cloudbeds</th><th>Matched</th><th class="num">Rooms</th><th>Group</th><th class="num">IA Rate</th><th class="num">Minimum</th><th class="num">Maximum</th></tr>' +
